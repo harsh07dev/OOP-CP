@@ -15,6 +15,7 @@ import {
   IcPlus,
   IcRoom,
   IcSettings,
+  IcShield,
   IcStar,
 } from './icons';
 
@@ -27,6 +28,8 @@ interface NavRailProps {
   onDisconnect: () => void;
   starredCount?: number;
   archivedCount?: number;
+  /** True when encryption needs the user's attention (unlinked device, key to save, pending verification). */
+  securityAttention?: boolean;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }
@@ -53,6 +56,7 @@ export default function NavRail({
   onDisconnect,
   starredCount = 0,
   archivedCount = 0,
+  securityAttention,
   mobileOpen = false,
   onCloseMobile,
 }: NavRailProps) {
@@ -150,6 +154,18 @@ export default function NavRail({
 
         {/* Bottom Section: Settings + User Profile */}
         <div className="nav-sidebar__bottom">
+          <button
+            id="nav-security"
+            type="button"
+            className={`nav-sidebar__item${activeView === 'security' ? ' active' : ''}`}
+            aria-current={activeView === 'security' ? 'page' : undefined}
+            onClick={() => handleSelect('security')}
+          >
+            <IcShield size={17} />
+            <span className="nav-sidebar__item-label">Security</span>
+            {securityAttention && <span className="nav-sidebar__badge" aria-label="Needs attention">!</span>}
+          </button>
+
           <button
             id="nav-settings"
             type="button"

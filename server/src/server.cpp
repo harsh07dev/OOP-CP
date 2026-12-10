@@ -431,7 +431,10 @@ void Server::handleClient(SOCKET clientSocket, sockaddr_in clientAddr, std::shar
                         std::string legacyJoin = std::string(protocol::PREFIX_SYSTEM) + " " + registeredUsername + " has joined the chat.";
                         auto structJoin = protocol::StructuredMessage::createSystemEvent(
                             protocol::EVENT_JOIN, registeredUsername, legacyJoin, nowSec);
-                        m_clientManager.broadcastStructured(structJoin, legacyJoin, clientSocket);
+                        // Presence is per account: only the first device announces a join.
+                        if (m_clientManager.countClientsByUsername(registeredUsername) <= 1) {
+                            m_clientManager.broadcastStructured(structJoin, legacyJoin, clientSocket);
+                        }
 
                         continue;
                     } else {
@@ -590,11 +593,10 @@ void Server::handleClient(SOCKET clientSocket, sockaddr_in clientAddr, std::shar
                         ack.attachment = verifiedAtt;
                         ClientManager::sendAll(clientSocket, ack.serializeWire(), registeredUsername, &m_logger);
 
-                        // Log received normal chat message as a CHAT event
+                        // Never write message bodies or attachment names into server logs.
                         std::string logText = verifiedAtt.hasId()
                             ? ("[Attachment: " + verifiedAtt.filename + "]" + (msg.content.empty() ? "" : " " + msg.content))
                             : msg.content;
-                        m_logger.chat("[" + registeredUsername + "]: " + logText);
 
                         // Broadcast chat message to all other connected clients
                         std::string legacyBroadcast = "[" + registeredUsername + "]: " + logText;
@@ -737,24 +739,30 @@ void Server::handleClient(SOCKET clientSocket, sockaddr_in clientAddr, std::shar
                             registeredUsername, recipientInfo.username, msg.content, msgId, nowSec);
                         directMsg.attachment = verifiedAtt;
 
-                        // Deliver directly to recipient (outside global manager lock, serialized on recipient sendMutex)
-                        bool delivered = false;
-                        if (recipientInfo.sendMutex && recipientInfo.isClosed) {
-                            std::lock_guard<std::mutex> sLock(*recipientInfo.sendMutex);
-                            if (!recipientInfo.isClosed->load()) {
-                                delivered = ClientManager::sendAll(recipientInfo.socket, directMsg.serializeWire(), recipientInfo.username, &m_logger);
-                                if (!delivered) {
-                                    if (!recipientInfo.isClosed->exchange(true)) {
-                                        netShutdownSocket(recipientInfo.socket, NET_SHUTDOWN_RDWR);
-                                        netCloseSocket(recipientInfo.socket);
+                        // Deliver to every device of the recipient and to the sender's other
+                        // devices. Each send is serialized on that connection's sendMutex.
+                        std::vector<ClientInfo> deliveryTargets = m_clientManager.getClientsByUsername(recipientInfo.username);
+                        for (const auto& own : m_clientManager.getClientsByUsername(registeredUsername)) {
+                            if (own.socket != clientSocket) deliveryTargets.push_back(own);
+                        }
+                        const std::string directWire = directMsg.serializeWire();
+                        for (const auto& target : deliveryTargets) {
+                            if (target.protocolVersion != protocol::ProtocolVersion::STRUCTURED_V1) continue;
+                            bool delivered = false;
+                            if (target.sendMutex && target.isClosed) {
+                                std::lock_guard<std::mutex> sLock(*target.sendMutex);
+                                if (!target.isClosed->load()) {
+                                    delivered = ClientManager::sendAll(target.socket, directWire, target.username, &m_logger);
+                                    if (!delivered && !target.isClosed->exchange(true)) {
+                                        netShutdownSocket(target.socket, NET_SHUTDOWN_RDWR);
+                                        netCloseSocket(target.socket);
                                     }
                                 }
                             }
-                        }
-
-                        if (!delivered) {
-                            m_clientManager.removeClient(recipientInfo.socket);
-                            // Message was successfully committed to database; delivery failure to socket does not erase it
+                            if (!delivered) {
+                                // The message is already committed; a dead connection does not erase it.
+                                m_clientManager.removeClient(target.socket);
+                            }
                         }
 
                         // Send msg_direct_ack to sender
@@ -960,7 +968,7 @@ void Server::handleClient(SOCKET clientSocket, sockaddr_in clientAddr, std::shar
                             }
                         }
 
-                        m_logger.chat("[" + registeredUsername + "@" + canonRoom + "]: " + msg.content);
+                        // Room message bodies are private application data and are not logged.
                     }
                     else if (msg.type == protocol::TYPE_ROOM_LIST_REQ) {
                         std::string valErr;
@@ -1278,9 +1286,6 @@ void Server::handleClient(SOCKET clientSocket, sockaddr_in clientAddr, std::shar
                         continue;
                     }
 
-                    // Log received normal chat message as a CHAT event
-                    m_logger.chat("[" + registeredUsername + "]: " + line);
-
                     // Broadcast chat message to all other connected clients
                     std::string legacyBroadcast = "[" + registeredUsername + "]: " + line;
                     auto structBroadcast = protocol::StructuredMessage::createMsgBroadcast(
@@ -1351,7 +1356,10 @@ void Server::handleClient(SOCKET clientSocket, sockaddr_in clientAddr, std::shar
             std::string legacyLeave = std::string(protocol::PREFIX_SYSTEM) + " " + departingUser + " has left the chat.";
             auto structLeave = protocol::StructuredMessage::createSystemEvent(
                 protocol::EVENT_LEAVE, departingUser, legacyLeave, nowSec);
-            m_clientManager.broadcastStructured(structLeave, legacyLeave, clientSocket);
+            // Presence is per account: stay online while another device is connected.
+            if (m_clientManager.countClientsByUsername(departingUser) == 0) {
+                m_clientManager.broadcastStructured(structLeave, legacyLeave, clientSocket);
+            }
         }
     }
 

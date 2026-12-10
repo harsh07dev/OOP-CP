@@ -7,11 +7,13 @@ import {
   type Participant,
 } from 'livekit-client';
 import type { RoomMeetingCredentials } from '../types';
+import { MlsLiveKitKeyProvider } from '../crypto/livekit';
 import { IcMaximize, IcMinimize, IcVideo } from './icons';
 
 interface GroupMeetingOverlayProps {
   roomName: string;
   getCredentials: (room: string) => Promise<RoomMeetingCredentials>;
+  getMediaKey: (room: string) => Promise<{ key: Uint8Array; epoch: number }>;
   onClose: () => void;
 }
 
@@ -96,7 +98,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Could not connect to the meeting.';
 }
 
-export default function GroupMeetingOverlay({ roomName, getCredentials, onClose }: GroupMeetingOverlayProps) {
+export default function GroupMeetingOverlay({ roomName, getCredentials, getMediaKey, onClose }: GroupMeetingOverlayProps) {
   const [connectionLabel, setConnectionLabel] = useState('Checking room access…');
   const [error, setError] = useState<string | null>(null);
   const [participants, setParticipants] = useState<Participant[]>([]);
@@ -127,6 +129,7 @@ export default function GroupMeetingOverlay({ roomName, getCredentials, onClose 
   useEffect(() => {
     let cancelled = false;
     let activeRoom: Room | null = null;
+    let keyRotationTimer = 0;
 
     const syncParticipants = (room: Room) => {
       setParticipants([room.localParticipant, ...room.remoteParticipants.values()]);
@@ -141,7 +144,16 @@ export default function GroupMeetingOverlay({ roomName, getCredentials, onClose 
         const credentials = await getCredentials(roomName);
         if (cancelled) return;
 
-        const meeting = new Room({ adaptiveStream: true, dynacast: true });
+        const keyProvider = new MlsLiveKitKeyProvider();
+        await keyProvider.setMlsEpochKey(new Uint8Array(credentials.mediaKey), credentials.mediaKeyEpoch);
+        const meeting = new Room({
+          adaptiveStream: true,
+          dynacast: true,
+          encryption: {
+            keyProvider,
+            worker: new Worker(new URL('livekit-client/e2ee-worker', import.meta.url)),
+          },
+        });
         activeRoom = meeting;
         roomRef.current = meeting;
 
@@ -210,11 +222,30 @@ export default function GroupMeetingOverlay({ roomName, getCredentials, onClose 
           });
 
         setConnectionLabel('Connecting to meeting…');
+        await meeting.setE2EEEnabled(true);
         await meeting.connect(credentials.serverUrl, credentials.token, { autoSubscribe: true });
         if (cancelled) return;
         syncParticipants(meeting);
         setConnectionLabel('Connected');
         setMeetingReady(true);
+
+        keyRotationTimer = window.setInterval(() => {
+          void getMediaKey(roomName).then(async media => {
+            if (cancelled || media.epoch <= keyProvider.getLatestManuallySetKeyIndex()) return;
+            await keyProvider.setMlsEpochKey(media.key, media.epoch);
+          }).catch(error => {
+            if (cancelled) return;
+            const message = errorMessage(error);
+            if (message.includes('not established')) {
+              setError('Room membership changed or ended. The encrypted meeting has been disconnected.');
+              void meeting.disconnect();
+              setConnectionLabel('Disconnected');
+              setMeetingReady(false);
+            } else {
+              setMediaNotice(`Could not refresh the room encryption key: ${message}`);
+            }
+          });
+        }, 1000);
 
         try {
           await meeting.localParticipant.enableCameraAndMicrophone();
@@ -239,6 +270,7 @@ export default function GroupMeetingOverlay({ roomName, getCredentials, onClose 
     void connect();
     return () => {
       cancelled = true;
+      if (keyRotationTimer) window.clearInterval(keyRotationTimer);
       if (activeRoom) {
         activeRoom.removeAllListeners();
         void activeRoom.disconnect();
@@ -247,7 +279,7 @@ export default function GroupMeetingOverlay({ roomName, getCredentials, onClose 
       reactionTimersRef.current.clear();
       if (roomRef.current === activeRoom) roomRef.current = null;
     };
-  }, [roomName, getCredentials]);
+  }, [roomName, getCredentials, getMediaKey]);
 
   const toggleMicrophone = async () => {
     const room = roomRef.current;

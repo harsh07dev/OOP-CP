@@ -112,6 +112,8 @@ export interface RoomMeetingCredentials {
   token: string;
   room: string;
   participantName: string;
+  mediaKey: ArrayBuffer;
+  mediaKeyEpoch: number;
 }
 
 /* ── Live call state (ephemeral; never persisted in message history) ── */
@@ -143,7 +145,7 @@ export type ChatContext =
   | { type: 'dm'; peer: string };
 
 /* ── Navigation views ────────────────────────────────────────────── */
-export type NavView = 'chats' | 'groups' | 'contacts' | 'starred' | 'archived' | 'settings';
+export type NavView = 'chats' | 'groups' | 'contacts' | 'starred' | 'archived' | 'security' | 'settings';
 
 /* ── Per-conversation user preferences (starred, archived, muted) ── */
 export interface ConversationPrefs {

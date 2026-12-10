@@ -14,6 +14,7 @@ import ChatsView from './components/ChatsView';
 import PeopleView from './components/PeopleView';
 import RoomsView from './components/RoomsView';
 import SettingsView from './components/SettingsView';
+import SecurityView, { VerifyContactDialog } from './components/SecurityView';
 import CallOverlay from './components/CallOverlay';
 import GroupMeetingOverlay from './components/GroupMeetingOverlay';
 import { contextKey } from './components/ChatSidebar';
@@ -96,6 +97,11 @@ export default function App() {
     [api]
   );
 
+  useEffect(() => {
+    // Debug/test handle; never exposed in a production build.
+    if (import.meta.env.DEV) ((window as unknown) as Record<string, unknown>).__chatSocketAPI = api;
+  }, [api]);
+
   const handleSelectContext = useCallback((ctx: ChatContext) => {
     setActiveContext(ctx);
     setMobileShowChat(true);
@@ -169,6 +175,9 @@ export default function App() {
         onDisconnect={api.disconnect}
         starredCount={starredCount}
         archivedCount={archivedCount}
+        securityAttention={!!api.security && (
+          api.security.status !== 'ready' || !!api.security.unsavedRecoveryKey || api.security.verificationRequests.length > 0
+        )}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
       />
@@ -233,6 +242,13 @@ export default function App() {
         />
       )}
 
+      {activeView === 'security' && (
+        <SecurityView security={api.security} actions={api.securityActions} knownUsers={api.onlineUsers} />
+      )}
+      {api.security && api.security.verificationRequests.length > 0 && (
+        <VerifyContactDialog security={api.security} actions={api.securityActions} />
+      )}
+
       {activeView === 'settings' && (
         <SettingsView
           username={api.username ?? ''}
@@ -262,6 +278,7 @@ export default function App() {
         <GroupMeetingOverlay
           roomName={activeMeeting}
           getCredentials={api.getRoomMeetingCredentials}
+          getMediaKey={api.getRoomMeetingMediaKey}
           onClose={() => setActiveMeetingRoom(null)}
         />
       )}
